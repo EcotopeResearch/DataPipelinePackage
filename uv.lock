@@ -93,6 +93,7 @@ dependencies = [
     { name = "requests" },
     { name = "scikit-learn" },
     { name = "scipy" },
+    { name = "tzdata" },
 ]
 
 [package.dev-dependencies]
@@ -112,6 +113,7 @@ requires-dist = [
     { name = "requests", specifier = ">=2.34,<3.0" },
     { name = "scikit-learn", specifier = ">=1.9,<2.0" },
     { name = "scipy", specifier = ">=1.15,<2.0" },
+    { name = "tzdata", specifier = ">=2026.3" },
 ]
 
 [package.metadata.requires-dev]
