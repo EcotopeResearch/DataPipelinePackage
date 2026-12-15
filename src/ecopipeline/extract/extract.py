@@ -218,6 +218,8 @@ def central_extract_function(config : ConfigManager, process_type : str, start_t
         if prevent_csv_reprocess or not reprocess or merge_process:
             if process_type == "api_tb":
                 api_extractor = ThingsBoard(config, start_time, end_time, sub_directory=data_sub_dir)
+            elif process_type == "api_tb_specified":
+                api_extractor = ThingsBoard(config, start_time, end_time, sub_directory=data_sub_dir, specified_keys=True)
             elif process_type == "api_skycentrics":
                 if time_zone is None or time_zone == 'America/Los_Angeles':
                     time_zone = 'US/Pacific'
@@ -306,6 +308,7 @@ def _get_time_indicator_defaults(process_type : str, raw_time_column : str, time
         "csv_small_planet" : ['time_pt', '%Y-%m-%d %H:%M:%S'],
         "json" : ['time', '%Y/%m/%d %H:%M:%S'],
         "api_tb" : ['time_pt', '%Y-%m-%d %H:%M:%S.%f'],
+        "api_tb_specified" : ['time_pt', '%Y-%m-%d %H:%M:%S.%f'],
         "api_skycentrics" : ['time_pt', '%Y-%m-%d %H:%M:%S'],
         "api_fm" : ['time_pt', '%Y-%m-%d %H:%M:%S'],
         "api_licor" : ['time_pt', '%Y-%m-%d %H:%M:%S'],

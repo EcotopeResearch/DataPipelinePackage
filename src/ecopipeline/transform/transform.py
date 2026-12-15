@@ -564,6 +564,39 @@ def estimate_power(df : pd.DataFrame, new_power_column : str, current_a_column :
 
     return df
 
+def estimate_power_single_phase(df : pd.DataFrame, new_power_column : str, current_column : str, voltage_column : str, power_factor : float = 1) -> pd.DataFrame:
+    """
+    Estimate single-phase power from per-phase current and voltage readings.
+
+    Calculates power as the average phase current multiplied by the assumed
+    voltage, power factor, and sqrt(3), then converts from watts to kilowatts.
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+        Pandas dataframe with minute-to-minute data.
+    new_power_column : str
+        Column name to store the estimated power. Units will be kW.
+    current_column : str
+        Column name of the phase current column. Units should be amps.
+    voltage_column : str
+        Column name of the voltage column in the df. Units should be volts.
+    power_factor : float, optional
+        Power factor to apply. Defaults to 1.
+
+    Returns
+    -------
+    pd.DataFrame
+        Dataframe with a new estimated power column of the specified name.
+    """
+    #average current * 208V * PF * sqrt(3)
+    if current_column in df.columns and voltage_column in df.columns:
+        df[new_power_column] = df[current_column] * df[voltage_column] * power_factor / 1000
+    else:
+        print(f'Could not calculate {new_power_column}. {current_column} and/or {voltage_column} mising from dataframe.')
+
+    return df
+
 def process_ls_signal(df: pd.DataFrame, hourly_df: pd.DataFrame, daily_df: pd.DataFrame, load_dict: dict = {1: "normal", 2: "loadUp", 3 : "shed"}, ls_column: str = 'ls',
                       drop_ls_from_df : bool = False):
     """
@@ -905,6 +938,35 @@ def add_relative_humidity(df : pd.DataFrame, temp_col : str ='airTemp_F', dew_po
         df['relative_humidity'] = None
         print("Unable to calculate relative humidity data for timeframe")
 
+    return df
+
+def calc_basic_cop(df: pd.DataFrame, new_COP_name : str, heatout_column : str = 'HeatOut_Primary', input_power_column : str = 'PowerIn_Total') -> pd.DataFrame:
+    """
+    Perform basic COP calculation (heatout_column/input_power_column).
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+        Pandas dataframe of daily averaged values. Must already contain
+        ``heatout_primary_column`` and ``total_input_power_column``.
+    new_COP_name : str
+        name of new COP column
+    heatout_column : str, optional
+        Name of the column containing output power in kW.
+        Defaults to ``'HeatOut_Primary'``.
+    input_power_column : str, optional
+        Name of the column containing system input power in kW.
+        Defaults to ``'PowerIn_Total'``.
+
+    Returns
+    -------
+    pd.DataFrame
+        Dataframe with an added ``'COP_DHWSys_1'`` column.
+    """
+    if heatout_column in df.columns and input_power_column in df.columns:
+        df[new_COP_name] = df[heatout_column] / df[input_power_column]
+    else:
+        print(f"Could not calculate {new_COP_name}: At least one of [{heatout_column}, {input_power_column}] missing from dataframe.")
     return df
 
 def cop_method_1(df: pd.DataFrame, recircLosses, heatout_primary_column : str = 'HeatOut_Primary', total_input_power_column : str = 'PowerIn_Total') -> pd.DataFrame:
