@@ -55,6 +55,8 @@ class PowerRatio(Alarm):
             return
 
         for alarm_id in self.bounds_df['alarm_code_id'].unique():
+            # variable -> field_set of the configured alarm its ratio events belong to
+            variable_field_sets = {}
             # Calculate total for each block
             var_list = self.bounds_df[self.bounds_df['alarm_code_id'] == alarm_id]['variable_name'].unique()
             for var in var_list:
@@ -66,13 +68,28 @@ class PowerRatio(Alarm):
                     raise Exception(f"POWRRAT Error: There must be exactly one Total Power variable. Found {len(tp_codes)}")
                 if tp_codes.iloc[0]['variable_name'] in blocks_df.columns:
                     blocks_df[alarm_id] = blocks_df[tp_codes.iloc[0]['variable_name']]
-                    self.record_set_alarm(var_list.tolist())
                     var_list = var_list[var_list != tp_codes.iloc[0]['variable_name']]
+                    for er_var in var_list.tolist():
+                        var_row = self.bounds_df[(self.bounds_df['variable_name'] == er_var) & (self.bounds_df['alarm_code_id'] == alarm_id)]
+                        if not var_row.empty:
+                            low_bound = var_row.iloc[0]['bound']
+                            high_bound = var_row.iloc[0]['bound2']
+                            variable_field_sets[er_var] = self.record_set_alarm([[er_var, 'er_pow', low_bound, high_bound, None],
+                                                   [tp_codes.iloc[0]['variable_name'], 'totalpower', None, None, None]])
                 else:
                    raise Exception(f"POWRRAT Error: PowerIn_Total variable missing from total power ratio") 
             else:
                 blocks_df[alarm_id] = blocks_df[var_list].sum(axis=1)
-                self.record_set_alarm(var_list.tolist())
+                alarm_list = []
+                for power_var in var_list.tolist():
+                    var_row = self.bounds_df[(self.bounds_df['variable_name'] == power_var) & (self.bounds_df['alarm_code_id'] == alarm_id)]
+                    if not var_row.empty:
+                        low_bound = var_row.iloc[0]['bound']
+                        high_bound = var_row.iloc[0]['bound2']
+                        alarm_list.append([power_var, 'hp_pow', low_bound, high_bound, None])
+                alarm_field_set = self.record_set_alarm(alarm_list)
+                for power_var in var_list.tolist():
+                    variable_field_sets[power_var] = alarm_field_set
             for variable in var_list:
                 # Calculate ratio for each block
                 blocks_df[f"{variable}_{alarm_id}"] = (blocks_df[variable]/blocks_df[alarm_id]) * 100
@@ -95,7 +112,8 @@ class PowerRatio(Alarm):
                         block_start_date = block_end_date - timedelta(days=self.ratio_period_days - 1)
                         actual_ratio = values[f'{variable}_{alarm_id}']
                         self._add_an_alarm(block_start_date, block_end_date + timedelta(1), variable,
-                            f"Power ratio alarm ({self.ratio_period_days}-day block ending {block_end_date.strftime('%Y-%m-%d')}): {pretty_name} accounted for {actual_ratio:.1f}% of {alarm_id} energy use. {low_bound:.1f}-{high_bound:.1f}% expected.", add_one_interval_to_end=False) 
+                            f"Power ratio alarm ({self.ratio_period_days}-day block ending {block_end_date.strftime('%Y-%m-%d')}): {pretty_name} accounted for {actual_ratio:.1f}% of {alarm_id} energy use. {low_bound:.1f}-{high_bound:.1f}% expected.", add_one_interval_to_end=False,
+                            field_set=variable_field_sets.get(variable)) 
     
     def _create_period_blocks(self, daily_df: pd.DataFrame, verbose: bool = False) -> pd.DataFrame:
         """

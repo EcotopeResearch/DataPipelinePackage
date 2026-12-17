@@ -40,11 +40,11 @@ class TempRange(Alarm):
     def specific_alarm_function(self, df: pd.DataFrame, daily_df : pd.DataFrame, config : ConfigManager):
         # Process each unique alarm_code_id
         for dhw_var in self.bounds_df['variable_name'].unique():
-            self.record_set_alarm([dhw_var])
             rows = self.bounds_df[self.bounds_df['variable_name'] == dhw_var]
             low_bound = rows.iloc[0]['bound']
             high_bound = rows.iloc[0]['bound2']
             pretty_name = rows.iloc[0]['pretty_name']
+            self.record_set_alarm([[dhw_var, 't', low_bound, high_bound, None]])
 
             if dhw_var in df.columns:
                 # Check if temp is above high bound or below low bound

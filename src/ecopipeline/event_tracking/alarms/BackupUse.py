@@ -66,6 +66,7 @@ class BackupUse(Alarm):
                     st_var_name = st_row['variable_name']
                     st_pretty_name = st_row['pretty_name']
                     st_setpoint = st_row['bound']
+                    self.record_set_alarm([[st_var_name, 'primary', st_setpoint, None, None]])
                     # Check if st_var_name exists in df
                     if st_var_name in df.columns:
                         # Check if setpoint was altered for setpoint_fault_time minutes
@@ -81,7 +82,10 @@ class BackupUse(Alarm):
                 tp_bound = tp_codes.iloc[0]['bound']
                 # Get list of ER variable names
                 bu_pow_names = pow_codes['variable_name'].tolist()
-                self.record_set_alarm([tp_var_name] + bu_pow_names)
+                set_alarm_list = [[tp_var_name, 'totalpower', round(tp_bound * 100,2), None, None]]
+                for bu_pow in bu_pow_names:
+                    set_alarm_list.append([bu_pow, 'bu_pow', None, None, None])
+                self.record_set_alarm(set_alarm_list)
                 if tp_var_name in daily_df.columns:
 
                     # Check if all ER variables exist in daily_df

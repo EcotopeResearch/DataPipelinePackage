@@ -54,7 +54,7 @@ class WaterLeak(Alarm):
         if row['alarm_code_type'] != "Flow":
             print(f"WTRLEAK alarm requires a Flow_ variable, but {var_name} is not one. Cannot process WTRLEAK alarm")
             return
-        self.record_set_alarm([var_name])
+        self.record_set_alarm([[var_name, 'flow', None, None, None]])
         if var_name not in daily_df.columns:
             print(f"{var_name} is not in daily_df, cannot process WTRLEAK alarm")
             return

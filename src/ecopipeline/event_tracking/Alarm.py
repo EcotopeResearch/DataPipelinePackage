@@ -7,6 +7,10 @@ import mysql.connector.errors as mysqlerrors
 from datetime import timedelta
 
 class Alarm:
+    # Columns of get_alarm_set_df(): one row per field of each configured alarm
+    ALARM_SET_COLUMNS = ['alarm_type', 'field_set', 'field_name', 'field_attribute',
+                         'range_param_1', 'range_param_2', 'range_param_3']
+
     def __init__(self, bounds_df : pd.DataFrame, alarm_tag : str = None, type_default_dict : dict = {},
                  two_part_tag : bool = True, range_bounds : bool = False,
                  daily_only : bool = False, element_id_matching : bool = False):
@@ -23,25 +27,69 @@ class Alarm:
                 'alarm_type' : [],
                 'event_detail' : [],
                 'variable_name' : [],
-                'certainty' : []
+                'certainty' : [],
+                'field_set' : []
             }
+        # field_set of the alarm most recently passed to record_set_alarm(); _add_an_alarm() tags events with it
+        self._current_field_set = None
         self.bounds_df = self._process_bounds_df_alarm_codes(bounds_df)
-        self.set_alarms ={
-            'alarm_type' : [],
-            'variables' : []
-        }
+        # frozenset of field names -> {(field_name, field_attribute): [field_name, field_attribute, p1, p2, p3]}
+        self.set_alarms = {}
     
-    def record_set_alarm(self, variable_triggers : list):
-        if len(variable_triggers) > 0:
-            variable_triggers_str = ';'.join(variable_triggers)
-            if len(self.set_alarms['variables']) > 0 and variable_triggers_str in self.set_alarms['variables']:
-                # alarm already recorded
-                return
-            self.set_alarms['alarm_type'].append(self.alarm_tag)
-            self.set_alarms['variables'].append(variable_triggers_str)
+    def record_set_alarm(self, field_list : list) -> str:
+        """Record that this alarm is configured for a set of fields.
+
+        An alarm is identified by its alarm type and its set of field names.
+        Recording the same set again adds only (field_name, field_attribute)
+        pairs not yet recorded for it; pairs already recorded keep their first
+        range parameters. So repeated calls (e.g. once per day) add nothing,
+        and calls for the same fields with new attributes (e.g. one per load
+        shift mode) extend the same alarm.
+
+        Parameters
+        ----------
+        field_list : list
+            One item per field, each of the form
+            ``[field_name, field_attribute, range_param_1, range_param_2, range_param_3]``.
+            A field may appear more than once with different attributes.
+
+        Returns
+        -------
+        str
+            The alarm's ``field_set`` (sorted field names joined with ``;``),
+            or ``None`` if ``field_list`` is empty. Events added afterwards
+            with :meth:`_add_an_alarm` are tagged with it unless they pass
+            their own ``field_set``.
+        """
+        if len(field_list) == 0:
+            return None
+        for item in field_list:
+            if len(item) != 5:
+                raise ValueError(f"{self.alarm_tag} set alarm item must be [field_name, field_attribute, range_param_1, range_param_2, range_param_3], got {item}")
+            if item[1] is None:
+                raise ValueError(f"{self.alarm_tag} set alarm item for {item[0]} has no field_attribute")
+        field_set = frozenset(item[0] for item in field_list)
+        recorded_fields = self.set_alarms.setdefault(field_set, {})
+        for item in field_list:
+            field_key = (item[0], item[1])
+            if field_key not in recorded_fields:
+                recorded_fields[field_key] = list(item)
+        self._current_field_set = ';'.join(sorted(field_set))
+        return self._current_field_set
 
     def get_alarm_set_df(self) -> pd.DataFrame:
-        return pd.DataFrame(self.set_alarms)
+        """Return the recorded alarm configuration, one row per alarm field.
+
+        Columns are :attr:`ALARM_SET_COLUMNS`. ``field_set`` is the alarm's
+        sorted field names joined with ``;``; rows sharing ``alarm_type`` and
+        ``field_set`` belong to the same alarm.
+        """
+        rows = []
+        for field_set, recorded_fields in self.set_alarms.items():
+            field_set_str = ';'.join(sorted(field_set))
+            for field_name, field_attribute, p1, p2, p3 in recorded_fields.values():
+                rows.append([self.alarm_tag, field_set_str, field_name, field_attribute, p1, p2, p3])
+        return pd.DataFrame(rows, columns=self.ALARM_SET_COLUMNS)
 
     def find_alarms(self, df: pd.DataFrame, daily_data : pd.DataFrame, config : ConfigManager) -> pd.DataFrame:
         """
@@ -269,7 +317,8 @@ class Alarm:
     def specific_alarm_function(self, df: pd.DataFrame, daily_df : pd.DataFrame, config : ConfigManager):
         self.triggered_alarms = {}
 
-    def _add_an_alarm(self, start_time : datetime, end_time : datetime, var_name : str, alarm_string : str, add_one_interval_to_end : bool = True, certainty : str = "high"):
+    def _add_an_alarm(self, start_time : datetime, end_time : datetime, var_name : str, alarm_string : str, add_one_interval_to_end : bool = True, certainty : str = "high",
+                      field_set : str = None):
         """
         Record one alarm event.
 
@@ -290,6 +339,9 @@ class Alarm:
             is the case for every end produced by :meth:`_iter_runs`.
         certainty : str
             One of "high", "med" or "low".
+        field_set : str, optional
+            ``field_set`` of the configured alarm (from :meth:`record_set_alarm`)
+            that raised this event. Defaults to the alarm most recently recorded.
         """
         certainty_dict = {
             "high" : 3,
@@ -308,6 +360,7 @@ class Alarm:
         self.triggered_alarms['event_detail'].append(alarm_string)
         self.triggered_alarms['variable_name'].append(var_name)
         self.triggered_alarms['certainty'].append(certainty)
+        self.triggered_alarms['field_set'].append(field_set if field_set is not None else self._current_field_set)
     
     def _convert_silent_alarm_dict_to_df(self, alarm_dict : dict) -> pd.DataFrame:
 
@@ -342,10 +395,14 @@ class Alarm:
         merge_tolerance = timedelta(minutes=self.interval_minutes)
         compressed_rows = []
 
-        # Group by variable_name and alarm_type
-        for (var_name, alarm_type), group in alarm_df.groupby(['variable_name', 'alarm_type'], sort=False):
+        if 'field_set' not in alarm_df.columns:
+            alarm_df['field_set'] = None
+
+        # Group by variable_name, alarm_type and the configured alarm (field_set) that raised it
+        for (var_name, alarm_type, field_set), group in alarm_df.groupby(['variable_name', 'alarm_type', 'field_set'], sort=False, dropna=False):
             # Group is already sorted since we sorted the whole DataFrame above
             group = group.reset_index(drop=True)
+            group_first_row = len(compressed_rows)
 
             current_start = None
             current_end = None
@@ -434,6 +491,8 @@ class Alarm:
                     'variable_name': var_name,
                     'certainty': current_certainty
                 })
+            for compressed_row in compressed_rows[group_first_row:]:
+                compressed_row['field_set'] = None if pd.isna(field_set) else field_set
         return pd.DataFrame(compressed_rows)
     
     def _process_bounds_df_alarm_codes(self, og_bounds_df : pd.DataFrame) -> pd.DataFrame:

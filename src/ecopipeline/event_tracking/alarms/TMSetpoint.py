@@ -74,8 +74,8 @@ class TMSetpoint(Alarm):
                 raise Exception(f"Improper alarm codes for swing tank setpoint with id {alarm_id}")
             if len(st_codes) == 1:
                 st_var_name = st_codes.iloc[0]['variable_name']
-                self.record_set_alarm([st_var_name])
                 st_setpoint = st_codes.iloc[0]['bound']
+                self.record_set_alarm([[st_var_name, 'setpoint', st_setpoint, None, None]])
                 st_pretty_name = st_codes.iloc[0]['pretty_name']
                 # Check if st_var_name exists in df
                 if st_var_name in df.columns:
@@ -94,7 +94,10 @@ class TMSetpoint(Alarm):
                 sp_pretty_name = sp_codes.iloc[0]['pretty_name']
                 sp_power_indication = sp_codes.iloc[0]['bound']
                 t_setpoint = t_codes.iloc[0]['bound']
-                self.record_set_alarm([t_var_name, sp_var_name])
+                self.record_set_alarm([
+                    [t_var_name, 'temp', t_setpoint, None, None],
+                    [sp_var_name, 'tmpower', sp_power_indication, None, None]
+                ])
                 # Check if both variables exist in df
                 if t_var_name in df.columns and sp_var_name in df.columns:
                     # Equipment drawing power while its temperature sits at or above setpoint
@@ -112,9 +115,14 @@ class TMSetpoint(Alarm):
         if len(tp_codes) == 1 and len(all_sp_codes) >= 1:
             tp_var_name = tp_codes.iloc[0]['variable_name']
             sp_var_names = all_sp_codes['variable_name']
-            self.record_set_alarm([tp_var_name]+sp_var_names.to_list())
             tm_power = daily_df[sp_var_names].sum(axis=1)
             tp_ratio = tp_codes.iloc[0]['bound']
+            alarm_list = [
+                    [tp_var_name, 'totalpower', tp_ratio, None, None]
+                ]
+            for sp_var_name in sp_var_names.to_list():
+                alarm_list.append([sp_var_name, 'tm_pow', None, None, None])
+            self.record_set_alarm(alarm_list)
             # Check if both variables exist in df
             if tp_var_name in daily_df.columns:
                 for day in daily_df.index:

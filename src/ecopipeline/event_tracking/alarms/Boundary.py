@@ -56,7 +56,6 @@ class Boundary(Alarm):
     def specific_alarm_function(self, df: pd.DataFrame, daily_df : pd.DataFrame, config : ConfigManager):
         for bound_var, bounds in self.bounds_df.iterrows():
             if bound_var in df.columns and not(pd.isna(bounds["low_alarm"]) and pd.isna(bounds["high_alarm"])):
-                self.record_set_alarm([bound_var])
                 fault_time = bounds['fault_time']
                 if pd.isna(fault_time):
                     fault_time = self.default_fault_time
@@ -66,6 +65,7 @@ class Boundary(Alarm):
                     continue
                 lower_mask = df[bound_var] < bounds["low_alarm"]
                 upper_mask = df[bound_var] > bounds["high_alarm"]
+                self.record_set_alarm([[bound_var, 'variable', bounds["low_alarm"], bounds["high_alarm"], fault_time]])
                 self._check_and_add_alarm(lower_mask, fault_time, bound_var, bounds['pretty_name'])
                 self._check_and_add_alarm(upper_mask, fault_time, bound_var, bounds['pretty_name'])
 
