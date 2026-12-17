@@ -28,7 +28,8 @@ data_map = {'int64':'float',
             'bool': 'boolean'}
 
 def central_load_function(config : ConfigManager, df : pd.DataFrame, hourly_df : pd.DataFrame, 
-                          daily_df : pd.DataFrame, alarm_df : pd.DataFrame, auto_log_data_loss : bool = False):
+                          daily_df : pd.DataFrame, alarm_df : pd.DataFrame, auto_log_data_loss : bool = False,
+                          update_field_config : bool = True):
     """
     Dispatch all pipeline DataFrames to their respective database tables.
 
@@ -50,8 +51,15 @@ def central_load_function(config : ConfigManager, df : pd.DataFrame, hourly_df :
         Alarm records produced by the transform stage. May be ``None``.
     auto_log_data_loss : bool, optional
         Automatically logs a data loss event if there is no data seen for the last 3 days
+    update_field_config : bool, optional
+        If ``True``, first writes field changes staged in ``config`` (for example by
+        :meth:`ConfigManager.update_field_description`) to the SiteConfig ``field``
+        table. Defaults to ``True``.
     """
     print("++++++++++++ LOAD ++++++++++++")
+    if update_field_config:
+        config.push_staged_field_changes()
+
     dbname = config.get_db_name()
 
     if alarm_df is not None and not alarm_df.empty:

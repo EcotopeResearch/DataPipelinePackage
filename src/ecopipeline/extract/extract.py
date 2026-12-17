@@ -1550,7 +1550,7 @@ def _get_lat_and_long(config : ConfigManager) -> [float, float]:
     latitude, longitude = None, None
     try:
         db_cursor.execute(
-            f"SELECT zip_code FROM site WHERE site_name = '{table_config_dict['minute']['table_name']}' LIMIT 1;")
+            f"SELECT zip_code FROM site WHERE site_name = '{table_config_dict['minute']['table_name']}' AND NOT zip_code IS NULL LIMIT 1;")
         zip_code_data = pd.DataFrame(db_cursor.fetchall())
         if len(zip_code_data.index) > 0:
             zip_code = zip_code_data[0][0]

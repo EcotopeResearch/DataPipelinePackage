@@ -8,6 +8,8 @@ import base64
 import hashlib
 import hmac
 import pandas as pd
+import re
+from .ColorManager import ColorManager
 
 class ConfigManager:
     """Manage configuration, directory paths, database credentials, and API tokens for a data pipeline.
@@ -39,6 +41,8 @@ class ConfigManager:
         Set to ``True`` when the pipeline runs on Ecotope's server so that
         Windows drive-letter prefixes (``R:``, ``F:``) are remapped to the
         correct POSIX mount points. Defaults to ``False``.
+    use_dev_config_db : bool, optional
+        Set to True to use the 'dev_SiteConfig' database for configuration details instead of the 'SiteConfig' database
 
     Attributes
     ----------
@@ -86,12 +90,14 @@ class ConfigManager:
     Exception
         If any of the resolved directory paths do not exist on the filesystem.
     """
-    def __init__(self, config_file_path : str = "config.ini", input_directory : str = None, output_directory : str = None, data_directory : str = None, eco_file_structure : bool = False):
+    def __init__(self, config_file_path : str = "config.ini", input_directory : str = None, output_directory : str = None, data_directory : str = None, eco_file_structure : bool = False,
+                 use_dev_config_db : bool = False):
         print(f"<<<==================== CONFIGMANAGER INITIALIZED AT {datetime.now().strftime('%Y-%m-%d %H:%M:%S')} ====================>>>")
         
         os.chdir(os.getcwd())
         
         self.config_directory = config_file_path
+        self.use_dev_config_db = use_dev_config_db
 
         if not os.path.exists(self.config_directory):
             raise Exception(f"File path '{self.config_directory}' does not exist.")
@@ -174,6 +180,9 @@ class ConfigManager:
                 'host': configure.get('database', 'host'),
                 'database': configure.get('database', 'database')
             }
+
+        # Cached rows of this site's SiteConfig field table; see get_fields_config_df()
+        self._fields_config_df = None
     
     def get_var_names_path(self) -> str:
         """Return the full path to the ``Variable_Names.csv`` file.
@@ -360,14 +369,14 @@ class ConfigManager:
             commit those changes. Both elements are ``None`` if the connection
             could not be established.
         """
-
+        config_db_name = "dev_SiteConfig" if self.use_dev_config_db else "SiteConfig"
         connection = None
         try:
             connection = mysql.connector.connect(
                 host=self.db_connection_info['host'],
                 user=self.db_connection_info['user'],
                 password=self.db_connection_info['password'],
-                database="SiteConfig"
+                database=config_db_name
             )
         except mysql.connector.Error:
             print("Unable to connect to database with given credentials.")
@@ -645,3 +654,397 @@ class ConfigManager:
         if ls_file_name != "" and os.path.exists(full_ls_filename):
             return full_ls_filename
         return ""
+    
+    def update_ecodash_field_config(self, var_names_df : pd.DataFrame):
+        """Upsert this site's sensor display settings into the SiteConfig ``fields`` table.
+
+        Rows of ``var_names_df`` are uploaded when they have a ``variable_name``
+        and at least one of ``data_type`` or ``pretty_name``. Each row is
+        written with ``INSERT ... ON DUPLICATE KEY UPDATE``, so the ``fields``
+        table needs a unique key covering ``(field_name, site_name)``.
+
+        A null or invalid ``color`` (see :meth:`is_valid_color`) is replaced
+        with one from :class:`ColorManager` and ``color_schemes.csv``.
+        A null ``pretty_name`` is written as the field name. A null ``descr`` is
+        written as the pretty name (so the field name if both are null), and
+        ``editing_lock`` is set only when ``descr`` is given.
+
+        Optional columns (``descr``, ``secondary_axis``, ``lower_bound``,
+        ``upper_bound``, ``graph_id``, ``color``, ``low_alarm``, ``high_alarm``,
+        ``fault_time``, ``alarm_codes``, ``summary_group``) are written as NULL
+        when absent. ``hourly_shapes_display`` is not written, so values set
+        for it in the table are kept.
+
+        After writing, the site's field rows are pulled into the ConfigManager's
+        cache with ``get_fields_config_df(hard_db_pull=True)``.
+
+        Parameters
+        ----------
+        var_names_df : pd.DataFrame
+            The Variable_Names.csv DataFrame. Must contain ``variable_alias``,
+            ``variable_name``, ``data_type`` and ``pretty_name``.
+
+        Returns
+        -------
+        None
+            Prints a message and returns without writing if required columns
+            are missing or the database cannot be reached.
+        """
+        required_columns = ['variable_alias', 'variable_name', 'data_type', 'pretty_name']
+        missing_columns = [col for col in required_columns if col not in var_names_df.columns]
+        if len(missing_columns) > 0:
+            print(f"Unable to update EcoDash field config. Variable_Names.csv is missing columns: {missing_columns}")
+            return
+
+        field_df = var_names_df[
+            var_names_df['variable_name'].notna()
+            & (var_names_df['data_type'].notna() | var_names_df['pretty_name'].notna())
+        ]
+        if field_df.empty:
+            return
+
+        _clean = self._to_db_value
+
+        def _to_bool(value):
+            value = _clean(value)
+            if value is None or isinstance(value, bool):
+                return value
+            if isinstance(value, str):
+                lowered = value.strip().lower()
+                if lowered in ('true', 't', 'yes', 'y', '1'):
+                    return True
+                if lowered in ('false', 'f', 'no', 'n', '0'):
+                    return False
+                return None
+            return bool(value)
+
+        site_name = self.get_site_name()
+        updated_at = datetime.now()
+        color_manager = ColorManager(csv_file_path=os.path.join(os.path.dirname(__file__), 'color_schemes.csv'))
+
+        rows = []
+        for _, row in field_df.iterrows():
+            data_type = _clean(row['data_type'])
+            graph_id = _clean(row.get('graph_id'))
+            if graph_id == "default":
+                graph_id = None
+            secondary_axis = _to_bool(row.get('secondary_axis'))
+
+            if graph_id is not None:
+                secondary_y = secondary_axis if secondary_axis is not None else True
+            else:
+                graph_id, secondary_y = self._get_default_graph_assignment(data_type)
+            field_name = _clean(row['variable_name'])
+            # pretty_name falls back to field_name; description falls back to pretty_name
+            pretty_name = _clean(row['pretty_name'])
+            if pretty_name is None:
+                pretty_name = field_name
+            description = _clean(row.get('descr'))
+            has_description = description is not None
+            if not has_description:
+                description = pretty_name
+            color = _clean(row.get('color'))
+            if color is not None:
+                color = str(color).strip()
+                if not self.is_valid_color(color):
+                    print(f"Invalid color '{color}' for {field_name}; assigning a default color.")
+                    color = None
+            if color is None:
+                color = color_manager.assign_color(field_name)
+
+            rows.append((
+                field_name,                     # field_name
+                site_name,                      # site_name
+                pretty_name,                    # pretty_name
+                description,                    # description
+                secondary_y,                    # secondary_y
+                _clean(row.get('summary_group')), # summary_group
+                _clean(row.get('lower_bound')), # lower_bound
+                _clean(row.get('upper_bound')), # upper_bound
+                graph_id,                       # graph_id
+                color,                          # color
+                _clean(row.get('low_alarm')),   # low_alarm
+                _clean(row.get('high_alarm')),  # high_alarm
+                _clean(row.get('fault_time')),  # fault_time
+                _clean(row.get('alarm_codes')), # alarm_codes
+                _clean(row['variable_alias']),  # field_alias
+                data_type,                      # units
+                updated_at,                     # updated_at
+                "automated",                    # updated_by
+                has_description,                # editing_lock (only when descr is given in Variable_Names.csv)
+            ))
+
+        columns = ['field_name', 'site_name', 'pretty_name', 'description', 'secondary_y',
+                   'summary_group', 'lower_bound', 'upper_bound', 'graph_id', 'color', 'low_alarm', 'high_alarm',
+                   'fault_time', 'alarm_codes', 'field_alias', 'units', 'updated_at',
+                   'updated_by', 'editing_lock']
+        update_clause = ", ".join(f"{col} = VALUES({col})" for col in columns if col not in ('field_name', 'site_name'))
+        upsert_query = (
+            f"INSERT INTO field ({', '.join(columns)}) "
+            f"VALUES ({', '.join(['%s'] * len(columns))}) "
+            f"ON DUPLICATE KEY UPDATE {update_clause}"
+        )
+
+        db_connection, cursor = self.connect_siteConfig_db(quiet_connection=True)
+        if db_connection is None:
+            print("Unable to update EcoDash field config: could not connect to SiteConfig database.")
+            return
+        try:
+            for values in rows:
+                cursor.execute(upsert_query, values)
+            db_connection.commit()
+            print(f"Updated {len(rows)} EcoDash field config rows for {site_name}.")
+        except mysql.connector.Error as e:
+            db_connection.rollback()
+            print(f"Unable to update EcoDash field config for {site_name}: {e}")
+        finally:
+            cursor.close()
+            db_connection.close()
+
+        self.get_fields_config_df(hard_db_pull=True)
+
+    # Column in the cached field DataFrame marking rows whose changes are not yet written to the database
+    _FIELD_CHANGE_STAGED_COLUMN = "_change_staged"
+
+    def get_fields_config_df(self, hard_db_pull : bool = False) -> pd.DataFrame:
+        """Return this site's rows of the SiteConfig ``field`` table.
+
+        Rows come from the ConfigManager's cache when it holds them. Otherwise,
+        or when ``hard_db_pull`` is ``True``, they are read from the database
+        (``WHERE site_name = get_site_name()``) and cached.
+
+        A hard pull replaces the cache, so changes staged with
+        :meth:`update_field_description` that were not yet written with
+        :meth:`push_staged_field_changes` are discarded.
+
+        Parameters
+        ----------
+        hard_db_pull : bool, optional
+            If ``True``, always read from the database and refresh the cache.
+            Defaults to ``False``.
+
+        Returns
+        -------
+        pd.DataFrame
+            A copy of the cached rows, one per field. Change the cache only
+            through ConfigManager methods such as :meth:`update_field_description`.
+            Returns ``None`` if the rows could not be read and nothing is cached.
+        """
+        if hard_db_pull or self._fields_config_df is None:
+            site_name = self.get_site_name()
+            db_connection, cursor = self.connect_siteConfig_db(quiet_connection=True)
+            if db_connection is None:
+                print("Unable to pull field config: could not connect to SiteConfig database.")
+            else:
+                try:
+                    cursor.execute("SELECT * FROM field WHERE site_name = %s", (site_name,))
+                    results = cursor.fetchall()
+                    columns = [col[0] for col in cursor.description]
+                    staged_count = self._count_staged_field_changes()
+                    if staged_count > 0:
+                        print(f"Discarding {staged_count} staged field changes for {site_name} that were not written to the database.")
+                    fields_df = pd.DataFrame(results, columns=columns)
+                    fields_df[self._FIELD_CHANGE_STAGED_COLUMN] = False
+                    self._fields_config_df = fields_df
+                except mysql.connector.Error as e:
+                    print(f"Unable to pull field config for {site_name}: {e}")
+                finally:
+                    cursor.close()
+                    db_connection.close()
+
+        if self._fields_config_df is None:
+            return None
+        return self._fields_config_df.drop(columns=[self._FIELD_CHANGE_STAGED_COLUMN]).copy()
+
+    def get_field_pretty_name(self, field_name : str) -> str:
+        """Return the ``pretty_name`` of one of this site's fields.
+
+        Reads from the cached rows of :meth:`get_fields_config_df`, pulling them
+        from the database only if nothing is cached yet.
+
+        Parameters
+        ----------
+        field_name : str
+            The ``field_name`` of the field (the ``variable_name`` in
+            Variable_Names.csv).
+
+        Returns
+        -------
+        str
+            The field's ``pretty_name``, or ``None`` if the field config could
+            not be loaded, the field does not exist for this site, or it has no
+            ``pretty_name``.
+        """
+        if self.get_fields_config_df() is None:
+            return None
+        matches = self._fields_config_df.loc[self._fields_config_df['field_name'] == field_name, 'pretty_name']
+        if matches.empty:
+            return None
+        return self._to_db_value(matches.iloc[0])
+
+    def update_field_description(self, field_name : str, new_desc : str) -> bool:
+        """Stage a new description for one of this site's fields.
+
+        Changes the cached row from :meth:`get_fields_config_df` and marks it
+        to be written to the database by :meth:`push_staged_field_changes`,
+        which :func:`~ecopipeline.load.load.central_load_function` calls.
+        ``updated_at`` is set to the current time and ``updated_by`` to
+        ``"automated"``. Nothing changes if the cached row's ``editing_lock``
+        is set.
+
+        Parameters
+        ----------
+        field_name : str
+            The ``field_name`` of the field to update (the ``variable_name`` in
+            Variable_Names.csv).
+        new_desc : str
+            The new description.
+
+        Returns
+        -------
+        bool
+            ``True`` if the change was staged. ``False`` if the field config
+            could not be loaded, the field does not exist for this site, or the
+            field is locked.
+        """
+        if self.get_fields_config_df() is None:
+            print(f"Unable to update description for {field_name}: field config could not be loaded.")
+            return False
+
+        fields_df = self._fields_config_df
+        row_mask = fields_df['field_name'] == field_name
+        if not row_mask.any():
+            print(f"Unable to update description for {field_name}: field does not exist for {self.get_site_name()}.")
+            return False
+
+        editing_lock = self._to_db_value(fields_df.loc[row_mask, 'editing_lock'].iloc[0])
+        if editing_lock:
+            print(f"Description for {field_name} not updated: field has an editing lock.")
+            return False
+
+        fields_df.loc[row_mask, 'description'] = new_desc
+        fields_df.loc[row_mask, 'updated_at'] = datetime.now()
+        fields_df.loc[row_mask, 'updated_by'] = "automated"
+        fields_df.loc[row_mask, self._FIELD_CHANGE_STAGED_COLUMN] = True
+        return True
+
+    def push_staged_field_changes(self) -> int:
+        """Write field changes staged by :meth:`update_field_description` to the database.
+
+        For each staged row, sets ``description``, ``updated_at`` and
+        ``updated_by`` in the SiteConfig ``field`` table. A row whose
+        ``editing_lock`` was set in the database after the cache was pulled is
+        skipped. Staged flags are cleared once the write is committed.
+
+        Returns
+        -------
+        int
+            The number of rows updated in the database. ``0`` if nothing was
+            staged or the write failed; on failure the changes stay staged.
+        """
+        if self._count_staged_field_changes() == 0:
+            return 0
+
+        fields_df = self._fields_config_df
+        staged_mask = fields_df[self._FIELD_CHANGE_STAGED_COLUMN]
+        site_name = self.get_site_name()
+        db_connection, cursor = self.connect_siteConfig_db(quiet_connection=True)
+        if db_connection is None:
+            print("Unable to write staged field changes: could not connect to SiteConfig database.")
+            return 0
+
+        updated_count = 0
+        skipped_fields = []
+        try:
+            for _, row in fields_df[staged_mask].iterrows():
+                cursor.execute(
+                    "UPDATE field SET description = %s, updated_at = %s, updated_by = %s "
+                    "WHERE field_name = %s AND site_name = %s "
+                    "AND (editing_lock IS NULL OR editing_lock = FALSE)",
+                    (self._to_db_value(row['description']), self._to_db_value(row['updated_at']),
+                     self._to_db_value(row['updated_by']), row['field_name'], site_name))
+                if cursor.rowcount > 0:
+                    updated_count += 1
+                else:
+                    skipped_fields.append(row['field_name'])
+            db_connection.commit()
+        except mysql.connector.Error as e:
+            db_connection.rollback()
+            print(f"Unable to write staged field changes for {site_name}: {e}")
+            return 0
+        finally:
+            cursor.close()
+            db_connection.close()
+
+        fields_df[self._FIELD_CHANGE_STAGED_COLUMN] = False
+        if len(skipped_fields) > 0:
+            print(f"Field changes not written for {site_name} (locked or removed in the database): {skipped_fields}")
+        print(f"Wrote {updated_count} staged field changes for {site_name}.")
+        return updated_count
+
+    def _count_staged_field_changes(self) -> int:
+        if self._fields_config_df is None:
+            return 0
+        return int(self._fields_config_df[self._FIELD_CHANGE_STAGED_COLUMN].sum())
+
+    @staticmethod
+    def _to_db_value(value):
+        """Convert NaN/NaT to None and numpy/pandas scalars to python values for mysql-connector."""
+        if value is None:
+            return None
+        try:
+            if pd.isna(value):
+                return None
+        except (TypeError, ValueError):
+            pass
+        if isinstance(value, pd.Timestamp):
+            return value.to_pydatetime()
+        if hasattr(value, 'item'):
+            return value.item()
+        return value
+
+    # data_type -> (graph_id, secondary_y); unlisted data types fall back to _FALLBACK_GRAPH_ASSIGNMENT
+    _DEFAULT_GRAPH_ASSIGNMENTS = {
+        'temp': ("tmp_default", False),
+        'f': ("tmp_default", False),
+        'heat_kw': ("pwr_kw_default", True),
+        'kw': ("pwr_kw_default", False),
+        'gpm': ("flw_default", False),
+        'other': ("cnds_default", True),
+        'gallons': ("vlm_default", False),
+        'cop': ("cop_default", False),
+        'cfm': ("airflw_default", False),
+        'cop_instantaneous': ("cop_efc_default", False),
+        'efficiency': ("cop_efc_default", True),
+        'w': ("pwr_w_default", False),
+        'btuhr': ("pwr_w_default", True),
+    }
+    _FALLBACK_GRAPH_ASSIGNMENT = ("cnds_default", True)
+
+    @staticmethod
+    def _get_default_graph_assignment(data_type) -> tuple:
+        if data_type is None:
+            return (None, None)
+        return ConfigManager._DEFAULT_GRAPH_ASSIGNMENTS.get(data_type, ConfigManager._FALLBACK_GRAPH_ASSIGNMENT)
+    
+    def is_valid_color(self, color : str) -> bool:
+        if color in ["aliceblue","antiquewhite","aqua","aquamarine","azure","beige","bisque","black","blanchedalmond","blue","blueviolet",
+                        "brown","burlywood","cadetblue","chartreuse","chocolate","coral","cornflowerblue","cornsilk","crimson","cyan","darkblue",
+                        "darkcyan","darkgoldenrod","darkgray","darkgrey","darkgreen","darkkhaki","darkmagenta","darkolivegreen","darkorange","darkorchid",
+                        "darkred","darksalmon","darkseagreen","darkslateblue","darkslategray","darkslategrey","darkturquoise","darkviolet","deeppink","deepskyblue",
+                        "dimgray","dimgrey","dodgerblue","firebrick","floralwhite","forestgreen","fuchsia","gainsboro","ghostwhite","gold","goldenrod","gray","grey",
+                        "green","greenyellow","honeydew","hotpink","indianred","indigo","ivory","khaki","lavender","lavenderblush","lawngreen","lemonchiffon",
+                        "lightblue","lightcoral","lightcyan","lightgoldenrodyellow","lightgray","lightgrey","lightgreen","lightpink","lightsalmon","lightseagreen",
+                        "lightskyblue","lightslategray","lightslategrey","lightsteelblue","lightyellow","lime","limegreen","linen","magenta","maroon","mediumaquamarine",
+                        "mediumblue","mediumorchid","mediumpurple","mediumseagreen","mediumslateblue","mediumspringgreen","mediumturquoise","mediumvioletred","midnightblue",
+                        "mintcream","mistyrose","moccasin","navajowhite","navy","oldlace","olive","olivedrab","orange","orangered","orchid","palegoldenrod","palegreen",
+                        "paleturquoise","palevioletred","papayawhip","peachpuff","peru","pink","plum","powderblue","purple","red","rosybrown","royalblue","saddlebrown",
+                        "salmon","sandybrown","seagreen","seashell","sienna","silver","skyblue","slateblue","slategray","slategrey","snow","springgreen","steelblue","tan",
+                        "teal","thistle","tomato","turquoise","violet","wheat","white","whitesmoke","yellow","yellowgreen",
+                        "#636EFA","#316395","#1F77B4"]:
+            return True
+        elif re.match(r'^rgb\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*\)$', color):
+            return True
+        elif re.match(r'^#[0-9A-Fa-f]{6}$', color):
+            return True
+        return False

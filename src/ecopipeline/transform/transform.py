@@ -2,6 +2,7 @@ import pandas as pd
 import numpy as np
 import datetime as dt
 import os
+import inspect
 from functools import lru_cache
 from scipy.interpolate import make_interp_spline
 from ecopipeline.utils.unit_convert import temp_c_to_f_non_noaa, volume_l_to_g, power_btuhr_to_kw, temp_f_to_c
@@ -9,6 +10,14 @@ from ecopipeline import ConfigManager
 
 pd.set_option('display.max_columns', None)
 
+
+def _accepts_args(func, *args) -> bool:
+    """Return True if ``func``'s signature can be called with ``args`` positionally."""
+    try:
+        inspect.signature(func).bind(*args)
+        return True
+    except (TypeError, ValueError):
+        return False
 
 def central_transform_function(config : ConfigManager, df : pd.DataFrame, weather_df : pd.DataFrame = None, tz_convert_from: str = 'America/Los_Angeles',
                                tz_convert_to: str = 'America/Los_Angeles', oat_column_name : str = "Temp_OAT",
@@ -54,11 +63,15 @@ def central_transform_function(config : ConfigManager, df : pd.DataFrame, weathe
     pre_aggregation_func : callable, optional
         A custom function called after minute-level processing and before
         aggregation. Signature:
-        ``pre_aggregation_func(df: pd.DataFrame) -> pd.DataFrame``.
+        ``pre_aggregation_func(df: pd.DataFrame) -> pd.DataFrame`` or
+        ``pre_aggregation_func(df: pd.DataFrame, config: ConfigManager) -> pd.DataFrame``.
+        ``config`` is passed when the function can accept a second argument.
     post_aggregation_func : callable, optional
         A custom function called after weather merging and before returning.
         Signature:
-        ``post_aggregation_func(df, hourly_df, daily_df) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]``.
+        ``post_aggregation_func(df, hourly_df, daily_df) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]`` or
+        ``post_aggregation_func(df, hourly_df, daily_df, config) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]``.
+        ``config`` is passed when the function can accept a fourth argument.
 
     Returns
     -------
@@ -84,10 +97,14 @@ def central_transform_function(config : ConfigManager, df : pd.DataFrame, weathe
     if pre_aggregation_func is not None:
         if not callable(pre_aggregation_func):
             raise TypeError("pre_aggregation_func must be a callable that accepts (df: pd.DataFrame) and returns a pd.DataFrame.")
+        # Pass config only if the function's signature can take a second argument
         try:
-            result = pre_aggregation_func(df)
+            if _accepts_args(pre_aggregation_func, df, config):
+                result = pre_aggregation_func(df, config)
+            else:
+                result = pre_aggregation_func(df)
         except TypeError as e:
-            raise TypeError(f"pre_aggregation_func failed — ensure it accepts exactly one parameter (df: pd.DataFrame). Original error: {e}")
+            raise TypeError(f"pre_aggregation_func failed — ensure it accepts exactly one or two parameters [df: pd.DataFrame, config : ConfigManager (optional)]. Original error: {e}")
         if not isinstance(result, pd.DataFrame):
             raise TypeError(f"pre_aggregation_func must return a pd.DataFrame, but returned {type(result).__name__}.")
         df = result
@@ -108,9 +125,13 @@ def central_transform_function(config : ConfigManager, df : pd.DataFrame, weathe
         if not callable(post_aggregation_func):
             raise TypeError("post_aggregation_func must be a callable that accepts (df: pd.DataFrame, hourly_df: pd.DataFrame, daily_df: pd.DataFrame) and returns a tuple of three pd.DataFrames.")
         try:
-            result = post_aggregation_func(df, hourly_df, daily_df)
+            # Pass config only if the function's signature can take a fourth argument
+            if _accepts_args(post_aggregation_func, df, hourly_df, daily_df, config):
+                result = post_aggregation_func(df, hourly_df, daily_df, config)
+            else:
+                result = post_aggregation_func(df, hourly_df, daily_df)
         except TypeError as e:
-            raise TypeError(f"post_aggregation_func failed — ensure it accepts exactly three parameters (df, hourly_df, daily_df: pd.DataFrame). Original error: {e}")
+            raise TypeError(f"post_aggregation_func failed — ensure it accepts exactly three or four parameters [df, hourly_df, daily_df: pd.DataFrame, config : ConfigManager (optional)]. Original error: {e}")
         if (not isinstance(result, tuple) or len(result) != 3
                 or not all(isinstance(r, pd.DataFrame) for r in result)):
             raise TypeError(f"post_aggregation_func must return a tuple of three pd.DataFrames (df, hourly_df, daily_df), but returned {type(result).__name__}.")
@@ -218,6 +239,7 @@ def rename_sensors(original_df: pd.DataFrame, config : ConfigManager, site: str 
     if (system != ""):
         variable_data = variable_data.loc[variable_data['system'].str.contains(system, na=False)]
 
+    config.update_ecodash_field_config(variable_data.copy())
     variable_data = variable_data.loc[:, ['variable_alias', 'variable_name']]
     variable_data.dropna(axis=0, inplace=True)
     variable_alias = list(variable_data["variable_alias"])
@@ -791,7 +813,8 @@ def column_name_change(df : pd.DataFrame, dt : pd.Timestamp, new_column : str, o
             df = df.drop(columns=[old_column])
     return df
 
-def heat_output_calc(df: pd.DataFrame, flow_var : str, hot_temp : str, cold_temp : str, heat_out_col_name : str, return_as_kw : bool = True) -> pd.DataFrame:
+def heat_output_calc(df: pd.DataFrame, flow_var : str, hot_temp : str, cold_temp : str, heat_out_col_name : str, 
+                     return_as_kw : bool = True, config : ConfigManager = None) -> pd.DataFrame:
     """
     Calculate heat output from flow rate and supply/return temperatures.
 
@@ -813,6 +836,8 @@ def heat_output_calc(df: pd.DataFrame, flow_var : str, hot_temp : str, cold_temp
     return_as_kw : bool, optional
         If ``True``, the new column will be in kW. If ``False``, it will be in
         BTU/hr. Defaults to ``True``.
+    config : ConfigManager
+        for automated descriptions in EcoDash
 
     Returns
     -------
@@ -826,6 +851,11 @@ def heat_output_calc(df: pd.DataFrame, flow_var : str, hot_temp : str, cold_temp
             df[heat_out_col_name] = df[heat_out_col_name]/3412 # convert to kW
     else:
         print(f"Could not calculate {heat_out_col_name}: At least one of [{flow_var}, {hot_temp}, {cold_temp}] missing from dataframe.")
+
+    if config:
+        convert = "/3412" if return_as_kw else ""
+        desc = f"Calculated as 500*F*(T1-T2){convert}. F = {config.get_field_pretty_name(flow_var)}, T1 = {config.get_field_pretty_name(hot_temp)}, T2 = {config.get_field_pretty_name(cold_temp)}"
+        config.update_field_description(heat_out_col_name, desc)
     return df
 
 #TODO investigate if this can be removed
