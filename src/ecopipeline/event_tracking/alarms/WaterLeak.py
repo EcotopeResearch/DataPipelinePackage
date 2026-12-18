@@ -12,7 +12,8 @@ class WaterLeak(Alarm):
     A day is flagged when its daily flow is more than std_multiplier standard deviations above the
     site's mean daily flow and none of that day's minute flow values are at or below the bound.
     Mean and standard deviation are read from the SiteConfig stat_cache table (stat_ids
-    mean_daily_flow and std_daily_flow) when both entries are fresh. Otherwise they are calculated
+    mean_daily_flow and std_daily_flow) when both entries are fresh and the variable is the site's
+    flow_variable_name in the SiteConfig site table. Otherwise they are calculated
     from the non-null values of the variable in the site's daily table, excluding days covered by
     this site's site_events with summary_filtered set (and all days before an MV_COMMISSIONED event).
 
@@ -85,11 +86,14 @@ class WaterLeak(Alarm):
     def _get_flow_stats(self, var_name : str, config : ConfigManager):
         """
         Return (mean_daily_flow, std_daily_flow), or None if they cannot be found or calculated.
-        Uses fresh stat_cache entries when available, otherwise calculates them from the daily table.
+        Uses fresh stat_cache entries when available and var_name is the site's flow_variable_name,
+        otherwise calculates them from the daily table.
         """
-        cached_stats = self._get_cached_flow_stats(config)
-        if cached_stats is not None:
-            return cached_stats
+        # stat_cache flow stats are calculated for the site's flow_variable_name only
+        if config.get_flow_variable_name() == var_name:
+            cached_stats = self._get_cached_flow_stats(config)
+            if cached_stats is not None:
+                return cached_stats
 
         db_connection, cursor = config.connect_db(quiet_connection=True)
         if db_connection is None:

@@ -430,6 +430,35 @@ class ConfigManager:
             return None
         return float(stat_value)
 
+    def get_flow_variable_name(self) -> str:
+        """Return this site's ``flow_variable_name`` from the SiteConfig ``site`` table.
+
+        Returns
+        -------
+        str
+            The ``flow_variable_name`` for the row where ``site_name`` matches
+            :meth:`get_site_name`, or ``None`` if the site has no row, the value
+            is NULL, or it could not be retrieved.
+        """
+        db_connection, cursor = self.connect_siteConfig_db(quiet_connection=True)
+        if db_connection is None:
+            return None
+        try:
+            cursor.execute(
+                "SELECT flow_variable_name FROM site WHERE site_name = %s LIMIT 1",
+                (self.get_site_name(),))
+            results = cursor.fetchall()
+        except mysql.connector.Error as e:
+            print(f"Unable to query flow_variable_name from site table: {e}")
+            return None
+        finally:
+            cursor.close()
+            db_connection.close()
+
+        if len(results) == 0 or results[0][0] is None:
+            return None
+        return results[0][0]
+
     def get_summary_filtered_events(self) -> pd.DataFrame:
         """Return this site's events from the ``site_events`` table that have
         ``summary_filtered`` set to true.
@@ -700,6 +729,7 @@ class ConfigManager:
             var_names_df['variable_name'].notna()
             & (var_names_df['data_type'].notna() | var_names_df['pretty_name'].notna())
         ]
+        print(field_df)
         if field_df.empty:
             return
 
