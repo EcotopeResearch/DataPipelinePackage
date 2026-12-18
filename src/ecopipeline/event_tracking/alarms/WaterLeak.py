@@ -54,7 +54,6 @@ class WaterLeak(Alarm):
         if row['alarm_code_type'] != "Flow":
             print(f"WTRLEAK alarm requires a Flow_ variable, but {var_name} is not one. Cannot process WTRLEAK alarm")
             return
-        self.record_set_alarm([[var_name, 'flow', None, None, None]])
         if var_name not in daily_df.columns:
             print(f"{var_name} is not in daily_df, cannot process WTRLEAK alarm")
             return
@@ -65,6 +64,7 @@ class WaterLeak(Alarm):
         mean_daily_flow, std_daily_flow = flow_stats
         threshold = mean_daily_flow + (self.std_multiplier * std_daily_flow)
         bound = row['bound']
+        self.record_set_alarm([[var_name, 'flow', bound, None, None]])
 
         daily_flow = daily_df[var_name].copy().dropna()
         minute_flow = df[var_name].copy().dropna() if var_name in df.columns else pd.Series(dtype=float)

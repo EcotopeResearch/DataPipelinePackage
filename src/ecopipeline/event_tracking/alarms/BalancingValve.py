@@ -53,7 +53,7 @@ class BalancingValve(Alarm):
             if len(tp_codes) == 1 and tp_codes.iloc[0]['variable_name']in daily_df.columns:
                 tp_var_name = tp_codes.iloc[0]['variable_name']
                 tp_bound = tp_codes.iloc[0]['bound']
-                set_alarm_list.append([tp_var_name, 'totalpower', round(tp_bound * 100,2), None, None])
+                set_alarm_list.append([tp_var_name, 'totalpower', tp_bound, None, None])
                 self.record_set_alarm(set_alarm_list)
                 for day in daily_df.index:
 

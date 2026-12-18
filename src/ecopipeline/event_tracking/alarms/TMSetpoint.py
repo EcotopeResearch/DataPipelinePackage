@@ -96,7 +96,7 @@ class TMSetpoint(Alarm):
                 t_setpoint = t_codes.iloc[0]['bound']
                 self.record_set_alarm([
                     [t_var_name, 'temp', t_setpoint, None, None],
-                    [sp_var_name, 'tmpower', sp_power_indication, None, None]
+                    [sp_var_name, 'tm_pow', sp_power_indication, None, None]
                 ])
                 # Check if both variables exist in df
                 if t_var_name in df.columns and sp_var_name in df.columns:
