@@ -855,7 +855,7 @@ def heat_output_calc(df: pd.DataFrame, flow_var : str, hot_temp : str, cold_temp
     if config:
         convert = "/3412" if return_as_kw else ""
         desc = f"Calculated as 500*F*(T1-T2){convert}. F = {config.get_field_pretty_name(flow_var)}, T1 = {config.get_field_pretty_name(hot_temp)}, T2 = {config.get_field_pretty_name(cold_temp)}"
-        config.update_field_description(heat_out_col_name, desc)
+        # config.update_field_description(heat_out_col_name, desc) # add back in if/when we want automated heat output descriptions
     return df
 
 #TODO investigate if this can be removed
