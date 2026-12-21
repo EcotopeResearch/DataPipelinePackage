@@ -38,11 +38,11 @@ class AbnormalCOP(Alarm):
 
     def specific_alarm_function(self, df: pd.DataFrame, daily_df : pd.DataFrame, config : ConfigManager):
         for bound_var in self.bounds_df['variable_name'].unique():
-            self.record_set_alarm([bound_var])
             rows = self.bounds_df[self.bounds_df['variable_name'] == bound_var]
             bounds = rows.iloc[0]
             low_bound = bounds['bound']
             high_bound = bounds['bound2']
+            self.record_set_alarm([[bound_var, 'cop', low_bound, high_bound, None]])
             for day, day_values in daily_df.iterrows():
                 if bound_var in daily_df.columns and not day_values[bound_var] is None and (day_values[bound_var] > high_bound or day_values[bound_var] < low_bound):
                     alarm_str = f"Unexpected COP Value detected: {bounds['pretty_name']} = {round(day_values[bound_var],2)}"

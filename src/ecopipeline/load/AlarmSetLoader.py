@@ -1,89 +1,62 @@
-import mysql.connector.cursor
-import mysql.connector.errors as mysqlerrors
 import pandas as pd
+from datetime import datetime
 from ecopipeline import ConfigManager
 from ecopipeline.load.Loader import Loader
 
 
 class AlarmSetLoader(Loader):
     """
-    Loader subclass for writing alarm-set configuration data to the
-    ``alarm_set`` MySQL table.
+    Loader subclass for writing alarm configuration to the SiteConfig
+    ``alarms`` and ``alarm_field`` tables.
 
-    Unlike :class:`~ecopipeline.load.AlarmLoader.AlarmLoader`, this loader
-    does not merge or reconcile overlapping records. Each call to
-    :meth:`load_database` replaces all existing rows for the site with the
-    contents of the given DataFrame.
+    An alarm is identified by its site, alarm type and set of field names.
+    An alarm already in ``alarms`` keeps its ``alarm_id``, and only its
+    ``alarm_field`` rows are inserted or updated. Nothing is deleted: alarms
+    and fields absent from the DataFrame stay in the tables.
     """
 
-    def create_new_table(self, cursor: mysql.connector.cursor.MySQLCursor, table_name: str,
-                         table_column_names: list = None, table_column_types: list = None,
-                         primary_key: str = None, has_primary_key: bool = False) -> bool:
+    def __init__(self):
+        super().__init__()
+        # (alarm_type, field_set) -> SiteConfig alarms.alarm_id, filled by load_database()
+        self.config_ids = {}
+
+    REQUIRED_COLUMNS = ['alarm_type', 'field_set', 'field_name', 'field_attribute',
+                        'range_param_1', 'range_param_2', 'range_param_3']
+
+    def load_database(self, config: ConfigManager, alarm_set_df: pd.DataFrame, site_name: str = None) -> bool:
         """
-        Create the ``alarm_set`` table.
+        Upsert a site's alarm configuration into the SiteConfig database.
 
-        Parameters
-        ----------
-        cursor : mysql.connector.cursor.MySQLCursor
-            An active database cursor.
-        table_name : str
-            Name of the table to create.
-        table_column_names : list, optional
-            Ignored; the alarm_set schema is fixed. Retained for interface
-            compatibility with the parent class.
-        table_column_types : list, optional
-            Ignored; the alarm_set schema is fixed. Retained for interface
-            compatibility with the parent class.
-        primary_key : str, optional
-            Ignored; the alarm_set schema has no primary key. Retained for
-            interface compatibility with the parent class.
-        has_primary_key : bool, optional
-            Ignored; the alarm_set schema has no primary key. Retained for
-            interface compatibility with the parent class.
-
-        Returns
-        -------
-        bool
-            Always returns ``True`` after executing the DDL statement.
-        """
-        cursor.execute(f"""
-            CREATE TABLE IF NOT EXISTS {table_name} (
-                site_name VARCHAR(20),
-                alarm_type VARCHAR(20),
-                vars VARCHAR(120)
-            )
-        """)
-
-        return True
-
-    def load_database(self, config: ConfigManager, alarm_set_df: pd.DataFrame, table_name: str = "alarm_set",
-                      dbname: str = None, site_name: str = None) -> bool:
-        """
-        Replace the ``alarm_set`` rows for a site with the contents of a DataFrame.
-
-        For each call, all existing rows in ``alarm_set`` matching the site
-        are deleted, then every row of ``alarm_set_df`` is inserted.
+        For each alarm (rows sharing ``alarm_type`` and ``field_set``), finds
+        the site's existing alarm with the same type and field names, or
+        inserts a new ``alarms`` row. Each of its fields is then upserted into
+        ``alarm_field`` on ``(alarm_id, field_name, field_attribute)``,
+        replacing the range parameters. New ``alarms`` rows and every
+        upserted ``alarm_field`` row get ``updated_at`` set to the time of the
+        upload and ``updated_by`` set to ``"automated"``.
 
         Parameters
         ----------
         config : ConfigManager
             The ConfigManager object that holds configuration data for the pipeline.
         alarm_set_df : pd.DataFrame
-            DataFrame of alarm-set definitions to load. Required columns:
-            ``alarm_type``, ``variables``.
-        table_name : str, optional
-            Name of the destination table. Defaults to ``'alarm_set'``.
-        dbname : str, optional
-            Name of the MySQL database. Defaults to ``config.get_db_name()``.
+            Alarm configuration from :meth:`Alarm.get_alarm_set_df`, one row per
+            alarm field. Required columns: ``alarm_type``, ``field_set``,
+            ``field_name``, ``field_attribute``, ``range_param_1``,
+            ``range_param_2``, ``range_param_3``.
         site_name : str, optional
-            Site name to associate rows with. Defaults to
+            Site name to associate alarms with. Defaults to
             ``config.get_site_name()``.
+
+        After a successful load, :attr:`config_ids` maps each alarm's
+        ``(alarm_type, field_set)`` to its ``alarm_id``.
 
         Returns
         -------
         bool
-            ``True`` if all rows were loaded successfully; ``False`` if an
-            exception occurred (transaction is rolled back).
+            ``True`` if all rows were loaded successfully; ``False`` if the
+            database could not be reached or an exception occurred
+            (transaction is rolled back).
 
         Raises
         ------
@@ -94,33 +67,56 @@ class AlarmSetLoader(Loader):
             print("No alarm sets to load. DataFrame is empty.")
             return True
 
-        required_columns = ['alarm_type', 'variables']
-        missing_columns = [col for col in required_columns if col not in alarm_set_df.columns]
+        missing_columns = [col for col in self.REQUIRED_COLUMNS if col not in alarm_set_df.columns]
         if missing_columns:
             raise Exception(f"alarm_set_df is missing required columns: {missing_columns}")
-
-        if dbname is None:
-            dbname = config.get_db_name()
 
         if site_name is None:
             site_name = config.get_site_name()
 
-        connection, cursor = config.connect_db()
+        connection, cursor = config.connect_siteConfig_db(quiet_connection=True)
+        if connection is None:
+            print("Unable to load alarm sets: could not connect to SiteConfig database.")
+            return False
+
+        to_db = ConfigManager._to_db_value
+        updated_at = datetime.now()
         try:
-            if not self.check_table_exists(cursor, table_name, dbname):
-                self.create_new_table(cursor, table_name)
+            existing_alarm_ids = self._get_existing_alarm_ids(cursor, site_name)
 
-            cursor.execute(f"DELETE FROM {table_name} WHERE site_name = %s", (site_name,))
+            field_upsert_sql = (
+                "INSERT INTO alarm_field (alarm_id, field_name, field_attribute, "
+                "range_param_1, range_param_2, range_param_3, updated_at, updated_by) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s) "
+                "ON DUPLICATE KEY UPDATE range_param_1 = VALUES(range_param_1), "
+                "range_param_2 = VALUES(range_param_2), range_param_3 = VALUES(range_param_3), "
+                "updated_at = VALUES(updated_at), updated_by = VALUES(updated_by)"
+            )
 
-            insert_sql = f"""
-                INSERT INTO {table_name} (site_name, alarm_type, vars)
-                VALUES (%s, %s, %s)
-            """
-            for _, row in alarm_set_df.iterrows():
-                cursor.execute(insert_sql, (site_name, row['alarm_type'], row['variables']))
+            new_alarm_count = 0
+            config_ids = {}
+            for (alarm_type, field_set), alarm_rows in alarm_set_df.groupby(['alarm_type', 'field_set'], sort=False):
+                alarm_key = (alarm_type, frozenset(alarm_rows['field_name']))
+                alarm_id = existing_alarm_ids.get(alarm_key)
+                if alarm_id is None:
+                    cursor.execute(
+                        "INSERT INTO alarms (site_name, alarm_type, updated_at, updated_by) VALUES (%s, %s, %s, %s)",
+                        (site_name, alarm_type, updated_at, "automated"))
+                    alarm_id = cursor.lastrowid
+                    existing_alarm_ids[alarm_key] = alarm_id
+                    new_alarm_count += 1
+                config_ids[(alarm_type, field_set)] = alarm_id
+
+                for _, row in alarm_rows.iterrows():
+                    cursor.execute(field_upsert_sql, (
+                        alarm_id, row['field_name'], row['field_attribute'],
+                        to_db(row['range_param_1']), to_db(row['range_param_2']),
+                        to_db(row['range_param_3']), updated_at, "automated"))
 
             connection.commit()
-            print(f"Successfully loaded {len(alarm_set_df.index)} alarm set rows for site {site_name}.")
+            self.config_ids = config_ids
+            alarm_count = alarm_set_df.groupby(['alarm_type', 'field_set']).ngroups
+            print(f"Successfully loaded {alarm_count} alarms ({new_alarm_count} new) for site {site_name}.")
             return True
 
         except Exception as e:
@@ -131,3 +127,23 @@ class AlarmSetLoader(Loader):
         finally:
             cursor.close()
             connection.close()
+
+    @staticmethod
+    def _get_existing_alarm_ids(cursor, site_name: str) -> dict:
+        """Map ``(alarm_type, frozenset of field names)`` to ``alarm_id`` for the site's alarms."""
+        cursor.execute(
+            "SELECT a.alarm_id, a.alarm_type, f.field_name FROM alarms a "
+            "LEFT JOIN alarm_field f ON a.alarm_id = f.alarm_id "
+            "WHERE a.site_name = %s",
+            (site_name,))
+        fields_by_alarm = {}
+        for alarm_id, alarm_type, field_name in cursor.fetchall():
+            alarm_type_fields = fields_by_alarm.setdefault(alarm_id, (alarm_type, set()))
+            if field_name is not None:
+                alarm_type_fields[1].add(field_name)
+
+        existing_alarm_ids = {}
+        for alarm_id, (alarm_type, field_names) in sorted(fields_by_alarm.items()):
+            # If the table holds duplicates, keep the oldest alarm_id
+            existing_alarm_ids.setdefault((alarm_type, frozenset(field_names)), alarm_id)
+        return existing_alarm_ids

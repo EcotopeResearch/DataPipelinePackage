@@ -40,11 +40,11 @@ class BlownFuse(Alarm):
 
     def specific_alarm_function(self, df: pd.DataFrame, daily_df : pd.DataFrame, config : ConfigManager):
         for var_name in self.bounds_df['variable_name'].unique():
-            self.record_set_alarm([var_name])
             rows = self.bounds_df[self.bounds_df['variable_name'] == var_name]
             if len(rows) != 1:
                 raise Exception(f"Multiple blown fuse alarm codes for {var_name}")
             expected_power_draw = rows.iloc[0]['bound']
+            self.record_set_alarm([[var_name, 'power', expected_power_draw, None, None]])
             if var_name in df.columns:
                 # Element is drawing power, but less than the expected draw for its fuse
                 power_on_mask = df[var_name] > self.default_power_threshold

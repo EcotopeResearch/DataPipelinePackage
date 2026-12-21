@@ -46,11 +46,15 @@ class BalancingValve(Alarm):
             er_codes = id_group[id_group['alarm_code_type'] == 'PowerIn']
             if len(er_codes) < 1 or (len(out_codes) < 1 and len(tp_codes) != 1):
                 raise Exception(f"Improper alarm codes for balancing valve. Requires at least one Power variable for electric resistance element and one heat output or total power variable.")
+            set_alarm_list = []
             er_var_names = er_codes['variable_name'].tolist()
+            for er_var in er_var_names:
+                set_alarm_list.append([er_var, 'er_pow', None, None, None])
             if len(tp_codes) == 1 and tp_codes.iloc[0]['variable_name']in daily_df.columns:
                 tp_var_name = tp_codes.iloc[0]['variable_name']
                 tp_bound = tp_codes.iloc[0]['bound']
-                self.record_set_alarm([tp_var_name] + er_var_names)
+                set_alarm_list.append([tp_var_name, 'totalpower', tp_bound, None, None])
+                self.record_set_alarm(set_alarm_list)
                 for day in daily_df.index:
 
                     # Check if all ER variables exist in daily_df
@@ -67,7 +71,9 @@ class BalancingValve(Alarm):
                             alarm_triggered = True
             if len(out_codes) >= 1:
                 out_var_names = out_codes['variable_name'].tolist()
-                self.record_set_alarm(out_var_names + er_var_names)
+                for out_var_name in out_var_names:
+                    set_alarm_list.append([out_var_name, 'er_heat', None, None, None])
+                self.record_set_alarm(set_alarm_list)
                 if not alarm_triggered:
                     for day in daily_df.index:
 

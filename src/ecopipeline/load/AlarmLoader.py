@@ -89,6 +89,7 @@ class AlarmLoader(Loader):
                 silenced BOOLEAN,
                 closing_event_id INT NULL,
                 snooze_until DATETIME NULL,
+                config_id INT NULL,
                 FOREIGN KEY (closing_event_id) REFERENCES site_events(id),
                 UNIQUE INDEX unique_alarm (site_name, alarm_type, variable_name, start_time_pt, end_time_pt)
             )
@@ -119,7 +120,9 @@ class AlarmLoader(Loader):
            ``alarm_type``, ``variable_name``) already exists within a
            three-day gap tolerance.
         2. Creates a new alarm record if none is found, or extends the
-           date range of the nearest existing record.
+           date range of the nearest existing record. A new record gets the
+           row's ``config_id``; an existing record gets it only if its own
+           ``config_id`` is NULL.
         3. Inserts alarm instances into ``{table_name}_inst`` using
            certainty-based overlap resolution:
 
@@ -139,7 +142,9 @@ class AlarmLoader(Loader):
         alarm_df : pd.DataFrame
             DataFrame of alarms to load. Required columns: ``start_time_pt``,
             ``end_time_pt``, ``alarm_type``, ``variable_name``. Optional
-            column: ``certainty`` (defaults to ``3`` if absent).
+            columns: ``certainty`` (defaults to ``3`` if absent) and
+            ``config_id``, the SiteConfig ``alarms.alarm_id`` of the
+            configured alarm (NULL if absent).
             Certainty scale: ``3`` = high, ``2`` = medium, ``1`` = low.
         table_name : str
             Base name of the alarm table. The companion instance table is
@@ -192,8 +197,11 @@ class AlarmLoader(Loader):
 
             # SQL statements
             insert_alarm_sql = f"""
-                INSERT INTO {table_name} (var_names_id, start_time_pt, end_time_pt, site_name, alarm_type, variable_name, silenced)
-                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                INSERT INTO {table_name} (var_names_id, start_time_pt, end_time_pt, site_name, alarm_type, variable_name, silenced, config_id)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+            """
+            fill_config_id_sql = f"""
+                UPDATE {table_name} SET config_id = %s WHERE id = %s AND config_id IS NULL
             """
             update_alarm_dates_sql = f"""
                 UPDATE {table_name} SET start_time_pt = %s, end_time_pt = %s WHERE id = %s
@@ -235,6 +243,9 @@ class AlarmLoader(Loader):
                 alarm_type = row['alarm_type']
                 variable_name = row['variable_name']
                 certainty = row.get('certainty', 3)
+                config_id = ConfigManager._to_db_value(row.get('config_id'))
+                if config_id is not None:
+                    config_id = int(config_id)
 
                 lookup_key = (alarm_type, variable_name)
                 alarm_id = None
@@ -271,7 +282,7 @@ class AlarmLoader(Loader):
 
                 if alarm_id is None:
                     cursor.execute(insert_alarm_sql, (
-                        "No ID", start_time, end_time, site_name, alarm_type, variable_name, False
+                        "No ID", start_time, end_time, site_name, alarm_type, variable_name, False, config_id
                     ))
                     cursor.execute(
                         f"""SELECT id FROM {table_name}
@@ -289,6 +300,8 @@ class AlarmLoader(Loader):
                         'end_time': end_time
                     })
                     new_alarms += 1
+                elif config_id is not None:
+                    cursor.execute(fill_config_id_sql, (config_id, alarm_id))
 
                 # Get overlapping existing instances for certainty-based merging
                 cursor.execute(

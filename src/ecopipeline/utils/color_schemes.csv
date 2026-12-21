@@ -1,0 +1,16 @@
+Color Scheme Name,matching substring 1,matching substring 2,matching substring 3,matching substring 4,matching substring 5,matching regex 1,matching regex 2,matching regex 3,color 1,color 2,color 3,color 4,color 5,color 6,color 7,notes
+hpwh_power,PowerIn_HPWH,PowerIn_Skid,,,,,,,#B6E880,#66AA00,"rgb(17,119,51)","rgb(139,224,164)","rgb(104,133,92)",,,greens
+er_power,PowerIn_ER,PowerIn_IWH,PowerIn_SwingTank,PowerIn_WH,PowerIn_EWH,,,,"rgb(255,127,0)","rgb(217,95,2)",#FFA15A,#FECB52,,,,oranges and yellows
+cop_boundary,COP_DHWSys_1,COP_Boundary,,,,,,,"rgb(118,78,159)","rgb(188,128,189)","rgb(180,151,231)","rgb(111,64,112)",#DA16FF,#FE00CE,"rgb(160,97,119)",purples and pinks
+cop_equip,COP_DHWSys_2,COP_Equipment,,,,,,,#AF0038,"rgb(102,17,0)",#E45756,#620042,,,,dark reds
+flow_citywater,Flow_CityWater,Flow_GroundWater,Flow_DHW,,,,,,#636EFA,#316395,#1F77B4,,,,,dark blues
+flow_recirc,Flow_Recirc,,,,,,,,#FF7F0E,#FF9900,#FFA15A,,,,,oranges
+temp_citywater,Temp_CityWater,Temp_GroundWater,,,,,,,#636EFA,#316395,#1F77B4,,,,,dark blues
+temp_dhw_supply,Temp_DHW_Supply,,,,,,,,#DC3912,#E45756,#B82E2E,,,,,reds
+oat,OAT,,,,,,,,#19D3F3,#17BECF,#2ED9FF,,,,,light blue
+temp_storage,Temp_ST,,,,,,,,"rgb(118,78,159)","rgb(188,128,189)","rgb(180,151,231)","rgb(111,64,112)",#DA16FF,#FE00CE,"rgb(160,97,119)",purples and pinks
+temp_recirc,Temp_Recirc_Return,Temp_DHW_Return,,,,,,,#FF7F0E,#FF9900,#FFA15A,,,,,oranges
+temp_hpwh_inlet,HPWH_Inlet,HPWHInlet,,,,^Temp_HPWH(\d*)\_Inlet(.*)$,,,"rgb(56,166,165)","rgb(102,194,165)","rgb(27,158,119)","rgb(0,134,149)",,,,blue greens
+temp_hpwh_outlet,HPWH_Outlet,HPWHOutlet,,,,^Temp_HPWH(\d*)\_Outlet(.*)$,,,#AF0038,#C4451C,"rgb(102,17,0)",#862A16,#620042,,,dark red
+temp_er_inlet,,,,,,^Temp_WH(\d*)\_Inlet(.*)$,^Temp_IWH(\d*)\_Inlet(.*)$,^Temp_SwingTank(\d*)\_Inlet(.*)$,"rgb(166,216,84)","rgb(102,166,30)","rgb(201,219,116)",,,,,green
+temp_er_outlet,,,,,,^Temp_WH(\d*)\_Outlet(.*)$,^Temp_IWH(\d*)\_Outlet(.*)$,^Temp_SwingTank(\d*)\_Outlet(.*)$,"rgb(255,255,51)",#FBE426,"rgb(255,217,47)",,,,,yellow

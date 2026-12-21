@@ -16,6 +16,7 @@ import numpy as np
 from ecopipeline.extract.extract import central_extract_function
 from ecopipeline.transform.transform import central_transform_function
 from ecopipeline.load.load import central_load_function
+from ecopipeline.event_tracking.Alarm import Alarm
 from ecopipeline.event_tracking.event_tracking import central_alarm_df_creator
 from ecopipeline.utils.ConfigManager import ConfigManager as _RealConfigManager
 
@@ -340,7 +341,7 @@ def _mock_alarm_cls(alarm_df=None):
         alarm_df = pd.DataFrame()
     instance = MagicMock()
     instance.find_alarms.return_value = alarm_df
-    instance.get_alarm_set_df.return_value = pd.DataFrame({'alarm_type': [], 'variables': []})
+    instance.get_alarm_set_df.return_value = pd.DataFrame(columns=Alarm.ALARM_SET_COLUMNS)
     cls = MagicMock(return_value=instance)
     return cls
 
@@ -399,7 +400,7 @@ def test_central_alarm_all_detectors_called_and_results_concatenated(mock_read_c
 
     mock_alarm_set_loader_cls.return_value.load_database.assert_called_once()
     uploaded_alarm_set = mock_alarm_set_loader_cls.return_value.load_database.call_args[0][1]
-    assert list(uploaded_alarm_set.columns) == ['alarm_type', 'variables']
+    assert list(uploaded_alarm_set.columns) == Alarm.ALARM_SET_COLUMNS
 
 
 @patch("ecopipeline.event_tracking.event_tracking.AlarmSetLoader")

@@ -20,6 +20,7 @@ from .alarms.AbnormalCOP import AbnormalCOP
 from .alarms.PowerRatio import PowerRatio
 from .alarms.Boundary import Boundary
 from .alarms.WaterLeak import WaterLeak
+from .Alarm import Alarm
 from ecopipeline.load.AlarmSetLoader import AlarmSetLoader
 
 def central_alarm_df_creator(df: pd.DataFrame, daily_data : pd.DataFrame, config : ConfigManager, system: str = "",
@@ -62,8 +63,12 @@ def central_alarm_df_creator(df: pd.DataFrame, daily_data : pd.DataFrame, config
         Rolling window in days used by the power-ratio alarm (default 7).
     upload_alarm_set : bool, optional
         If ``True`` (default), the accumulated alarm-set DataFrame (which
-        variables are configured to trigger each alarm type) is uploaded to
-        the ``alarm_set`` table via ``AlarmSetLoader`` before returning.
+        fields are configured for each alarm, with their attributes and range
+        parameters) is uploaded to the SiteConfig ``alarms`` and
+        ``alarm_field`` tables via ``AlarmSetLoader`` before returning. The
+        returned alarms then carry the ``alarm_id`` of the configured alarm
+        that raised them in a ``config_id`` column; it is ``None`` when the
+        upload is skipped or fails.
 
     Returns
     -------
@@ -94,10 +99,7 @@ def central_alarm_df_creator(df: pd.DataFrame, daily_data : pd.DataFrame, config
         bounds_df = bounds_df.loc[bounds_df['system'] == system]
     print('Checking for alarms...')
     alarm_df = _convert_silent_alarm_dict_to_df({})
-    alarm_set = pd.DataFrame({
-            'alarm_type' : [],
-            'variables' : []
-        })
+    alarm_set = pd.DataFrame(columns=Alarm.ALARM_SET_COLUMNS)
     dict_of_alarms = {}
     dict_of_alarms['boundary'] = Boundary(bounds_df, default_fault_time= default_boundary_fault_time)
     dict_of_alarms['power ratio'] = PowerRatio(bounds_df, day_table_name = config.get_table_name(day_table_name_header), ratio_period_days=power_ratio_period_days)
@@ -131,8 +133,30 @@ def central_alarm_df_creator(df: pd.DataFrame, daily_data : pd.DataFrame, config
         except Exception as e:
             print(f"Unable to process {key}: {e}")
             print("moving on to next alarm...")
+    config_ids = {}
     if upload_alarm_set:
-        AlarmSetLoader().load_database(config, alarm_set)
+        alarm_set_loader = AlarmSetLoader()
+        alarm_set_loader.load_database(config, alarm_set)
+        config_ids = alarm_set_loader.config_ids
+    return _add_config_ids(alarm_df, config_ids)
+
+def _drop_field_set(alarm_df : pd.DataFrame) -> pd.DataFrame:
+    """Remove the internal ``field_set`` column from an alarm class's output."""
+    if 'field_set' in alarm_df.columns:
+        return alarm_df.drop(columns=['field_set'])
+    return alarm_df
+
+def _add_config_ids(alarm_df : pd.DataFrame, config_ids : dict) -> pd.DataFrame:
+    """Replace ``alarm_df``'s ``field_set`` column with ``config_id``, the SiteConfig
+    ``alarms.alarm_id`` of the configured alarm that raised each event (``None`` if unknown)."""
+    alarm_df = alarm_df.copy()
+    if 'field_set' in alarm_df.columns:
+        alarm_df['config_id'] = pd.array([config_ids.get((alarm_type, field_set))
+                                          for alarm_type, field_set in zip(alarm_df['alarm_type'], alarm_df['field_set'])],
+                                         dtype="Int64")
+        alarm_df = alarm_df.drop(columns=['field_set'])
+    else:
+        alarm_df['config_id'] = pd.array([None] * len(alarm_df), dtype="Int64")
     return alarm_df
 
 def flag_abnormal_COP(daily_data: pd.DataFrame, config : ConfigManager, system: str = "", default_high_bound : float = 5.5, default_low_bound : float = 1.5) -> pd.DataFrame:
@@ -168,7 +192,7 @@ def flag_abnormal_COP(daily_data: pd.DataFrame, config : ConfigManager, system: 
         print(e)
         return pd.DataFrame()
     alarm = AbnormalCOP(bounds_df, default_high_bound, default_low_bound)
-    return alarm.find_alarms(None, daily_data, config)
+    return _drop_field_set(alarm.find_alarms(None, daily_data, config))
 
 
 def flag_boundary_alarms(df: pd.DataFrame, config : ConfigManager, default_fault_time : int = 15, system: str = "", full_days : list = None) -> pd.DataFrame:
@@ -214,7 +238,7 @@ def flag_boundary_alarms(df: pd.DataFrame, config : ConfigManager, default_fault
         print(e)
         return pd.DataFrame()
     alarm = Boundary(bounds_df, default_fault_time)
-    return alarm.find_alarms(df, None, config)
+    return _drop_field_set(alarm.find_alarms(df, None, config))
 
 def flag_high_tm_setpoint(df: pd.DataFrame, daily_df: pd.DataFrame, config : ConfigManager, default_fault_time : int = 3,
                              system: str = "", default_setpoint : float = 130.0, default_power_indication : float = 1.0,
@@ -282,7 +306,7 @@ def flag_high_tm_setpoint(df: pd.DataFrame, daily_df: pd.DataFrame, config : Con
         print(e)
         return pd.DataFrame()
     alarm = TMSetpoint(bounds_df, default_fault_time, default_setpoint, default_power_indication, default_power_ratio, setpoint_fault_time)
-    return alarm.find_alarms(df, daily_df, config)
+    return _drop_field_set(alarm.find_alarms(df, daily_df, config))
 
 def flag_backup_use(df: pd.DataFrame, daily_df: pd.DataFrame, config : ConfigManager,
                              system: str = "", default_setpoint : float = 130.0, default_power_ratio : float = 0.1,
@@ -341,7 +365,7 @@ def flag_backup_use(df: pd.DataFrame, daily_df: pd.DataFrame, config : ConfigMan
         print(e)
         return pd.DataFrame()
     alarm = BackupUse(bounds_df,  default_setpoint, default_power_ratio, setpoint_fault_time)
-    return alarm.find_alarms(df, daily_df, config)
+    return _drop_field_set(alarm.find_alarms(df, daily_df, config))
 
 def flag_HP_outage(df: pd.DataFrame, daily_df: pd.DataFrame, config : ConfigManager, day_table_name : str, system: str = "", default_power_ratio : float = 0.3,
                    ratio_period_days : int = 7) -> pd.DataFrame:
@@ -405,7 +429,7 @@ def flag_HP_outage(df: pd.DataFrame, daily_df: pd.DataFrame, config : ConfigMana
         return pd.DataFrame()
     
     alarm = HPWHOutage(bounds_df,  day_table_name, default_power_ratio, ratio_period_days)
-    return alarm.find_alarms(df, daily_df, config) 
+    return _drop_field_set(alarm.find_alarms(df, daily_df, config))
 
 def flag_recirc_balance_valve(daily_df: pd.DataFrame, config : ConfigManager, system: str = "", default_power_ratio : float = 0.4) -> pd.DataFrame:
     """
@@ -460,7 +484,7 @@ def flag_recirc_balance_valve(daily_df: pd.DataFrame, config : ConfigManager, sy
         print(e)
         return pd.DataFrame()
     alarm = BalancingValve(bounds_df, default_power_ratio)
-    return alarm.find_alarms(None, daily_df, config)
+    return _drop_field_set(alarm.find_alarms(None, daily_df, config))
 
 def flag_hp_inlet_temp(df: pd.DataFrame, daily_df: pd.DataFrame, config : ConfigManager, system: str = "", default_power_threshold : float = 1.0,
                        default_temp_threshold : float = 115.0, fault_time : int = 5) -> pd.DataFrame:
@@ -520,7 +544,7 @@ def flag_hp_inlet_temp(df: pd.DataFrame, daily_df: pd.DataFrame, config : Config
         print(e)
         return pd.DataFrame()
     alarm = HPWHInlet(bounds_df, default_power_threshold, default_temp_threshold, fault_time)
-    return alarm.find_alarms(df, daily_df, config)
+    return _drop_field_set(alarm.find_alarms(df, daily_df, config))
 
 def flag_hp_outlet_temp(df: pd.DataFrame, daily_df: pd.DataFrame, config : ConfigManager, system: str = "", default_power_threshold : float = 1.0,
                        default_temp_threshold : float = 140.0, fault_time : int = 5, warmup_minutes : int = 10) -> pd.DataFrame:
@@ -584,7 +608,7 @@ def flag_hp_outlet_temp(df: pd.DataFrame, daily_df: pd.DataFrame, config : Confi
         return pd.DataFrame()
 
     alarm = HPWHOutlet(bounds_df, default_power_threshold, default_temp_threshold, fault_time, warmup_minutes)
-    return alarm.find_alarms(df, daily_df, config)
+    return _drop_field_set(alarm.find_alarms(df, daily_df, config))
 
 def flag_blown_fuse(df: pd.DataFrame, daily_df: pd.DataFrame, config : ConfigManager, system: str = "", default_power_threshold : float = 1.0,
                        default_power_range : float = 2.0, default_power_draw : float = 30, fault_time : int = 3) -> pd.DataFrame:
@@ -643,7 +667,7 @@ def flag_blown_fuse(df: pd.DataFrame, daily_df: pd.DataFrame, config : ConfigMan
         return pd.DataFrame()
 
     alarm = BlownFuse(bounds_df, default_power_threshold, default_power_range, default_power_draw,fault_time)
-    return alarm.find_alarms(df, daily_df, config)
+    return _drop_field_set(alarm.find_alarms(df, daily_df, config))
 
 def flag_unexpected_soo_change(df: pd.DataFrame, daily_df: pd.DataFrame, config : ConfigManager, system: str = "", default_power_threshold : float = 1.0,
                        default_on_temp : float = 115.0, default_off_temp : float = 140.0) -> pd.DataFrame:
@@ -712,7 +736,7 @@ def flag_unexpected_soo_change(df: pd.DataFrame, daily_df: pd.DataFrame, config 
         return pd.DataFrame()
 
     alarm = SOOChange(bounds_df, default_power_threshold, default_on_temp, default_off_temp)
-    return alarm.find_alarms(df, daily_df, config)
+    return _drop_field_set(alarm.find_alarms(df, daily_df, config))
 
 def flag_ls_mode_inconsistancy(df: pd.DataFrame, daily_df: pd.DataFrame, config : ConfigManager, system: str = "") -> pd.DataFrame:
     """
@@ -758,7 +782,7 @@ def flag_ls_mode_inconsistancy(df: pd.DataFrame, daily_df: pd.DataFrame, config 
         return pd.DataFrame()
     
     alarm = LSInconsist(bounds_df)
-    return alarm.find_alarms(df, daily_df, config)
+    return _drop_field_set(alarm.find_alarms(df, daily_df, config))
 
 def flag_unexpected_temp(df: pd.DataFrame, daily_df: pd.DataFrame, config : ConfigManager, system: str = "", default_high_temp : float = 130,
                        default_low_temp : float = 115, fault_time : int = 10) -> pd.DataFrame:
@@ -817,7 +841,7 @@ def flag_unexpected_temp(df: pd.DataFrame, daily_df: pd.DataFrame, config : Conf
         print(e)
         return pd.DataFrame()
     temp_alarm = TempRange(bounds_df, default_high_temp, default_low_temp, fault_time)
-    return temp_alarm.find_alarms(df, daily_df, config)
+    return _drop_field_set(temp_alarm.find_alarms(df, daily_df, config))
 
 def flag_shortcycle(df: pd.DataFrame, daily_df: pd.DataFrame, config : ConfigManager, system: str = "", default_power_threshold : float = 1.0,
                        short_cycle_time : int = 15) -> pd.DataFrame:
@@ -873,7 +897,7 @@ def flag_shortcycle(df: pd.DataFrame, daily_df: pd.DataFrame, config : ConfigMan
         return pd.DataFrame()
 
     short_alarm = ShortCycle(bounds_df, default_power_threshold, short_cycle_time)
-    return short_alarm.find_alarms(df, daily_df, config)
+    return _drop_field_set(short_alarm.find_alarms(df, daily_df, config))
 
 
 def _convert_silent_alarm_dict_to_df(alarm_dict : dict) -> pd.DataFrame:
@@ -941,4 +965,4 @@ def power_ratio_alarm(daily_df: pd.DataFrame, config : ConfigManager, day_table_
         print(e)
         return pd.DataFrame()
     alarm = PowerRatio(bounds_df, day_table_name, ratio_period_days)
-    return alarm.find_alarms(None, daily_df, config)
+    return _drop_field_set(alarm.find_alarms(None, daily_df, config))

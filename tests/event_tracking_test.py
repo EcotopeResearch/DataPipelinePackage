@@ -3890,12 +3890,14 @@ def test_flag_ls_mode_inconsistancy_normal_mode_no_alarm(mock_config_manager):
 
         assert event_df.empty
 
-def _water_leak_config(stat_rows=None, history=None, events=None):
+def _water_leak_config(stat_rows=None, history=None, events=None, flow_variable_name='Flow_CityWater'):
     """Mocked ConfigManager for WaterLeak. stat_rows are (stat_id, stat_value, calced_date)
     rows returned from stat_cache; history is the list of daily values returned from the day table
     (one per day starting 2021-01-01), or an Exception to raise from that query; events is the
-    DataFrame returned by get_summary_filtered_events (default: no events)."""
+    DataFrame returned by get_summary_filtered_events (default: no events); flow_variable_name is
+    the site's flow_variable_name from the site table."""
     config = MagicMock()
+    config.get_flow_variable_name.return_value = flow_variable_name
     if events is None:
         events = pd.DataFrame({'start_time_pt': pd.to_datetime([]), 'end_time_pt': pd.to_datetime([]), 'event_type': []})
     config.get_summary_filtered_events.return_value = events
@@ -3982,6 +3984,37 @@ def test_water_leak_missing_cache_row_falls_back_to_daily_table():
     event_df = WaterLeak(_water_leak_bounds()).find_alarms(minute_df, daily_df, config)
     assert len(event_df) == 1
     config.connect_db.assert_called_once()
+
+def test_water_leak_ignores_cache_for_other_flow_variable():
+    history = [100.0, 110.0, 90.0] * 10
+    config = _water_leak_config(stat_rows=_fresh_stats(mean=1000.0), history=history, flow_variable_name='Flow_Other')
+    minute_df, daily_df = _water_leak_data([1.0, 2.0])
+    event_df = WaterLeak(_water_leak_bounds()).find_alarms(minute_df, daily_df, config)
+    assert len(event_df) == 1
+    config.connect_db.assert_called_once()
+    config.connect_siteConfig_db.assert_not_called()
+
+def test_water_leak_ignores_cache_without_flow_variable_name():
+    config = _water_leak_config(stat_rows=_fresh_stats(mean=1000.0), history=[100.0, 110.0, 90.0] * 10, flow_variable_name=None)
+    minute_df, daily_df = _water_leak_data([1.0, 2.0])
+    event_df = WaterLeak(_water_leak_bounds()).find_alarms(minute_df, daily_df, config)
+    assert len(event_df) == 1
+    config.connect_db.assert_called_once()
+
+def test_get_flow_variable_name():
+    config = MagicMock()
+    config.get_site_name.return_value = 'site_a'
+    cursor = MagicMock()
+    cursor.fetchall.return_value = [('Flow_CityWater',)]
+    config.connect_siteConfig_db.return_value = (MagicMock(), cursor)
+    assert _RealConfigManager.get_flow_variable_name(config) == 'Flow_CityWater'
+    cursor.execute.assert_called_once_with("SELECT flow_variable_name FROM site WHERE site_name = %s LIMIT 1", ('site_a',))
+    cursor.fetchall.return_value = []
+    assert _RealConfigManager.get_flow_variable_name(config) is None
+    cursor.fetchall.return_value = [(None,)]
+    assert _RealConfigManager.get_flow_variable_name(config) is None
+    config.connect_siteConfig_db.return_value = (None, None)
+    assert _RealConfigManager.get_flow_variable_name(config) is None
 
 def test_water_leak_insufficient_history(capsys):
     # 29 non-null values plus nulls is not enough
