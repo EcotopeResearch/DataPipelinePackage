@@ -53,8 +53,8 @@ class BalancingValve(Alarm):
             if len(tp_codes) == 1 and tp_codes.iloc[0]['variable_name']in daily_df.columns:
                 tp_var_name = tp_codes.iloc[0]['variable_name']
                 tp_bound = tp_codes.iloc[0]['bound']
-                set_alarm_list.append([tp_var_name, 'totalpower', tp_bound, None, None])
-                self.record_set_alarm(set_alarm_list)
+                # set_alarm_list.append([tp_var_name, 'totalpower', tp_bound, None, None])
+                self.record_set_alarm([*set_alarm_list, [tp_var_name, 'totalpower', tp_bound, None, None]])
                 for day in daily_df.index:
 
                     # Check if all ER variables exist in daily_df
